@@ -1,0 +1,164 @@
+version: "3.8"
+
+services:
+  # Application service (mock API)
+  dummyjson:
+    image: minh160302/meshctl-mocks-dummyjson:latest
+    container_name: dummyjson
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/test"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - meshctl-network
+
+  # Meshctl sidecar proxy
+  meshctl:
+    image: emelina/meshctl-sidecar:latest
+    container_name: meshctl-sidecar
+    ports:
+      - "8888:8888"
+    environment:
+      # Service identification
+      - SERVICE_NAME=${SERVICE_NAME:-meshctl}
+      - SERVICE_VERSION=${SERVICE_VERSION:-v1.0.0}
+
+      # Pod metadata (simulated K8s environment)
+      - POD_NAME=${POD_NAME:-meshctl-sidecar-local}
+      - POD_NAMESPACE=${POD_NAMESPACE:-default}
+
+      # Server configuration
+      - PORT=8888
+
+      # Upstream service URL
+      - UPSTREAM_URL=http://dummyjson:8080
+
+      # Alloy OTLP endpoint
+      - ALLOY_OTLP_URL=http://alloy:4318/v1/logs
+    depends_on:
+      dummyjson:
+        condition: service_healthy
+      alloy:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8888/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+    networks:
+      - meshctl-network
+
+  # Grafana Alloy - observability collector
+  alloy:
+    image: grafana/alloy:latest
+    container_name: alloy
+    ports:
+      - "4318:4318"  # OTLP HTTP receiver
+      - "12345:12345" # Alloy UI
+    volumes:
+      - ./configs/config.alloy.hcl:/etc/alloy/config.alloy
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+    environment:
+      - ALLOY_LOG_LEVEL=info
+    restart: unless-stopped
+    networks:
+      - meshctl-network
+    depends_on:
+      - prometheus
+      - loki
+
+  # Prometheus - metrics storage
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./configs/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--web.enable-lifecycle'
+      - '--enable-feature=remote-write-receiver'
+      - '--web.enable-remote-write-receiver'
+    restart: unless-stopped
+    networks:
+      - meshctl-network
+
+  # Loki - log storage
+  loki:
+    image: grafana/loki:3.0.0
+    container_name: loki
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./configs/loki-config.yaml:/etc/loki/local-config.yaml
+      - loki-data:/loki
+    command: -config.file=/etc/loki/local-config.yaml
+    restart: unless-stopped
+    networks:
+      - meshctl-network
+    user: "0"
+
+  # Grafana - visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./configs/grafana/datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml
+      - ./configs/grafana/grafana-dashboards.json:/var/lib/grafana/meshctl-dashboard.json
+      - ./configs/grafana/dashboard-provider.yaml:/etc/grafana/provisioning/dashboards/default.yaml
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+      - loki
+    networks:
+      - meshctl-network
+
+  # Tempo - distributed tracing (optional)
+  tempo:
+    image: grafana/tempo:latest
+    container_name: tempo
+    ports:
+      - "3200:3200"   # Tempo UI
+      - "4317:4317"   # OTLP gRPC
+    volumes:
+      - ./configs/tempo-config.yaml:/etc/tempo/config.yaml
+      - tempo-data:/tmp/tempo
+    command: -config.file=/etc/tempo/config.yaml
+    restart: unless-stopped
+    networks:
+      - meshctl-network
+    user: "0"
+
+networks:
+  meshctl-network:
+    driver: bridge
+
+volumes:
+  grafana-data:
+  prometheus-data:
+  loki-data:
+  tempo-data:

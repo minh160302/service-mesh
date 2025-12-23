@@ -1,0 +1,97 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: meshctl-log-sampling
+  namespace: default
+data:
+  log-sampling.yml: |
+    defaults:
+      enabled: true
+      sample_rate: 0.1
+      # always_log_errors: true
+    services:
+      - name: dummyjson
+        sample_rate: 0.05
+        routes:
+          - path: "/products/*"
+            methods:
+              - GET
+            sample_rate: 0.5
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller
+  namespace: default
+  labels:
+    app: controller
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: controller
+  template:
+    metadata:
+      labels:
+        app: controller
+    spec:
+      containers:
+        - name: controller
+          image: minh160302/meshctl-controller:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 20250
+              name: http
+              protocol: TCP
+          env:
+            - name: LOG_SAMPLING_CONFIG_PATH
+              value: /config/log-sampling.yml
+          volumeMounts:
+            - name: log-sampling-config
+              mountPath: /config
+              readOnly: true
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 20250
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 20250
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      volumes:
+        - name: log-sampling-config
+          configMap:
+            name: meshctl-log-sampling
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: controller
+  namespace: default
+  labels:
+    app: controller
+spec:
+  type: LoadBalancer
+  selector:
+    app: controller
+  ports:
+    - name: http
+      port: 20250
+      targetPort: 20250
+      protocol: TCP

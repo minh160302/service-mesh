@@ -1,0 +1,39 @@
+Demo
+
+For each feature, cover
+- Why it's important
+- Grafana showcase
+- How we do it
+  - Tools
+  - (optional) Show code
+
+
+Core features
+
+1. Metrics
+Tools: Prometheus
+Code: sidecar/internal/metrics/prometheus.go
+
+2. Logs
+Tools: Loki
+Code: sidecar/internal/logs/middleware.go:90
+
+3. Traces
+Tools: Tempo
+Code: 
+- inject trace from sidecar: sidecar/internal/tracing/tracing.go:44
+- forward trace to the next service: mockServices/rickAndMorty/main.go:97
+
+4. Exporter
+Why?
+Tools: Grafana Alloy
+Code: deploy/k8s/alloy/values.yaml
+
+
+Extension: Log sampling
+Why?
+Code:
+- configuration: 
+  - controller/configuration/log-sampling.yml
+  - configuration in k8s: deploy/k8s/controller.yaml
+- sidecar usage: sidecar/internal/logs/middleware.go:88

@@ -1,0 +1,237 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rickandmorty-with-sidecar
+  namespace: default
+  labels:
+    app: rickandmorty
+    version: v1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rickandmorty
+  template:
+    metadata:
+      labels:
+        app: rickandmorty
+        version: v1
+        meshctl.enabled: "true"
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8888"
+        prometheus.io/path: "/metrics"
+    spec:
+      initContainers:
+        - name: iptables-init
+          image: alpine:latest
+          securityContext:
+            capabilities:
+              add:
+                - NET_ADMIN
+            privileged: true
+          command:
+            - sh
+            - -c
+            - |
+              apk add --no-cache iptables
+              # Allow direct access to observability and controller ports (no interception)
+              iptables -t nat -A OUTPUT -p tcp --dport 4318 -j ACCEPT
+              iptables -t nat -A OUTPUT -p tcp --dport 8888 -j ACCEPT
+              iptables -t nat -A OUTPUT -p tcp --dport 8889 -j ACCEPT
+              iptables -t nat -A OUTPUT -p tcp --dport 20250 -j ACCEPT
+              # Redirect all other outbound TCP (except loopback) through the sidecar interceptor
+              iptables -t nat -A OUTPUT -p tcp ! -d 127.0.0.1/32 -j REDIRECT --to-port 15001
+              iptables -t nat -A OUTPUT -p tcp -d 127.0.0.1/32 -o lo -j ACCEPT
+      containers:
+        # Application container
+        - name: rickandmorty
+          image: emelina/meshctl-mocks-rickandmorty:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+          env:
+            - name: DUMMYJSON_URL
+              value: "http://dummyjson.default.svc.cluster.local:8080/api"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+
+        # Meshctl sidecar proxy
+        - name: meshctl-sidecar
+          image: minh160302/meshctl-sidecar:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8888
+              name: proxy
+              protocol: TCP
+            - containerPort: 15001
+              name: outbound
+              protocol: TCP
+          env:
+            - name: SERVICE_NAME
+              value: "rickandmorty"
+
+            - name: SERVICE_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: meshctl-config
+                  key: service.version
+
+            # Kubernetes metadata (Downward API)
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+
+            # Server configuration
+            - name: PORT
+              value: "8888"
+
+            - name: OUTBOUND_PORT
+              value: "15001"
+
+            # Upstream application
+            - name: UPSTREAM_URL
+              value: "http://localhost:8080"
+
+            # Alloy OTLP endpoint
+            - name: ALLOY_OTLP_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: meshctl-config
+                  key: alloy.otlp.url
+
+            # Tempo OTLP endpoint (via Alloy)
+            - name: TEMPO_URL
+              value: "alloy.default.svc.cluster.local:4318"
+
+            # Controller URL for sampling config
+            - name: CONTROLLER_URL
+              value: "http://controller.default.svc.cluster.local:20250/sampling"
+
+
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8888
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8888
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rickandmorty
+  namespace: default
+  labels:
+    app: rickandmorty
+spec:
+  type: LoadBalancer
+  selector:
+    app: rickandmorty
+  ports:
+    - name: proxy
+      port: 8889
+      targetPort: 8888
+      protocol: TCP
+    - name: app
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+
+---
+# NetworkPolicy - Allow ingress ONLY to the sidecar port (8889)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rickandmorty-allow-sidecar-only
+spec:
+  podSelector:
+    matchLabels:
+      app: rickandmorty
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 8889
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: rickandmorty-hpa
+  namespace: default
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: rickandmorty-with-sidecar
+  minReplicas: 1
+  maxReplicas: 2
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80

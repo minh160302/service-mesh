@@ -1,0 +1,13 @@
+apiVersion: v2
+name: alloy
+description: Grafana Alloy - OpenTelemetry and Prometheus collector for meshctl
+type: application
+version: 1.0.0
+appVersion: "latest"
+keywords:
+  - observability
+  - prometheus
+  - opentelemetry
+  - grafana
+maintainers:
+  - name: meshctl-team

@@ -1,0 +1,81 @@
+namespace: default
+
+image:
+  repository: grafana/alloy
+  tag: latest
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+service:
+  type: ClusterIP
+  otlpHttpPort: 4318
+  uiPort: 12345
+
+resources:
+  requests:
+    memory: "256Mi"
+    cpu: "250m"
+  limits:
+    memory: "512Mi"
+    cpu: "500m"
+
+config:
+  logging:
+    level: "info"
+    format: "logfmt"
+
+  # Prometheus scraping configuration
+  scraping:
+    targetNamespace: "default"
+    scrapeInterval: "15s"
+    scrapeTimeout: "10s"
+
+  # OTLP receiver configuration
+  otlp:
+    httpEndpoint: "0.0.0.0:4318"
+    grpcEndpoint: "0.0.0.0:4317"
+
+  # Batch processor configuration
+  batch:
+    timeout: "5s"
+    sendBatchSize: 100
+    sendBatchMaxSize: 1000
+
+  # Prometheus remote write endpoint
+  prometheus:
+    url: "http://prometheus.default.svc.cluster.local:9090/api/v1/write"
+    metadataSendInterval: "1m"
+    queueCapacity: 10000
+    maxShards: 10
+    minShards: 1
+    maxSamplesPerSend: 2000
+    batchSendDeadline: "5s"
+
+  # Loki configuration
+  loki:
+    url: "http://loki.default.svc.cluster.local:3100/loki/api/v1/push"
+    externalLabels:
+      cluster: "minikube"
+      job: "meshctl"
+      environment: "development"
+
+  # Tempo configuration
+  tempo:
+    url: "http://tempo.default.svc.cluster.local:4318"
+
+  # Resource attributes
+  attributes:
+    cluster: "minikube"
+    environment: "development"
+
+# ServiceAccount configuration
+serviceAccount:
+  create: true
+  name: alloy
+
+# RBAC configuration
+rbac:
+  create: true
+  clusterRole:
+    name: alloy

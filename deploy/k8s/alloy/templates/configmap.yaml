@@ -1,0 +1,202 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Chart.Name }}-config
+  namespace: {{ .Values.namespace }}
+data:
+  config.alloy: |
+    logging {
+      level  = "{{ .Values.config.logging.level }}"
+      format = "{{ .Values.config.logging.format }}"
+    }
+
+    // ============================================
+    // Prometheus Metrics Scraping
+    // ============================================
+
+    // Kubernetes service discovery for pods
+    discovery.kubernetes "pods" {
+      role = "pod"
+      namespaces {
+        names = ["{{ .Values.config.scraping.targetNamespace }}"]
+      }
+    }
+
+    // Relabel discovered pods to scrape sidecar metrics
+    discovery.relabel "sidecar_pods" {
+      targets = discovery.kubernetes.pods.targets
+
+      // Only keep pods with prometheus.io/scrape annotation
+      rule {
+        source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_scrape"]
+        action        = "keep"
+        regex         = "true"
+      }
+
+      // Use pod IP and annotation for scrape address
+      rule {
+        source_labels = ["__meta_kubernetes_pod_ip", "__meta_kubernetes_pod_annotation_prometheus_io_port"]
+        separator     = ":"
+        target_label  = "__address__"
+        replacement   = "$1:$2"
+      }
+
+      // Get metrics path from annotation
+      rule {
+        source_labels = ["__meta_kubernetes_pod_annotation_prometheus_io_path"]
+        action        = "replace"
+        target_label  = "__metrics_path__"
+        regex         = "(.+)"
+      }
+
+      // Add service label
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app"]
+        target_label  = "service"
+      }
+
+      // Add pod name
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label  = "pod"
+      }
+
+      // Add namespace
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "namespace"
+      }
+    }
+
+    // Scrape metrics from discovered pods
+    prometheus.scrape "sidecar_metrics" {
+      targets         = discovery.relabel.sidecar_pods.output
+      forward_to      = [prometheus.remote_write.to_prometheus.receiver]
+      scrape_interval = "{{ .Values.config.scraping.scrapeInterval }}"
+      scrape_timeout  = "{{ .Values.config.scraping.scrapeTimeout }}"
+    }
+
+    // Write metrics to Prometheus
+    prometheus.remote_write "to_prometheus" {
+      endpoint {
+        url = "{{ .Values.config.prometheus.url }}"
+
+        metadata_config {
+          send_interval = "{{ .Values.config.prometheus.metadataSendInterval }}"
+        }
+
+        queue_config {
+          capacity             = {{ .Values.config.prometheus.queueCapacity }}
+          max_shards           = {{ .Values.config.prometheus.maxShards }}
+          min_shards           = {{ .Values.config.prometheus.minShards }}
+          max_samples_per_send = {{ .Values.config.prometheus.maxSamplesPerSend }}
+          batch_send_deadline  = "{{ .Values.config.prometheus.batchSendDeadline }}"
+        }
+      }
+    }
+
+    // ============================================
+    // OpenTelemetry Pipeline
+    // ============================================
+
+    // Receive OTLP over HTTP and gRPC (logs + traces)
+    otelcol.receiver.otlp "default" {
+      grpc {
+        endpoint = "{{ .Values.config.otlp.grpcEndpoint }}"
+      }
+
+      http {
+        endpoint = "{{ .Values.config.otlp.httpEndpoint }}"
+      }
+
+      output {
+        logs    = [otelcol.processor.batch.default.input]
+        metrics = []
+        traces  = [otelcol.processor.batch.traces.input]
+      }
+    }
+
+    // Batch logs before exporting
+    otelcol.processor.batch "default" {
+      timeout             = "{{ .Values.config.batch.timeout }}"
+      send_batch_size     = {{ .Values.config.batch.sendBatchSize }}
+      send_batch_max_size = {{ .Values.config.batch.sendBatchMaxSize }}
+
+      output {
+        logs    = [otelcol.processor.attributes.add_labels.input]
+        metrics = []
+        traces  = []
+      }
+    }
+
+    // Batch traces before exporting
+    otelcol.processor.batch "traces" {
+      timeout             = "{{ .Values.config.batch.timeout }}"
+      send_batch_size     = {{ .Values.config.batch.sendBatchSize }}
+      send_batch_max_size = {{ .Values.config.batch.sendBatchMaxSize }}
+
+      output {
+        logs    = []
+        metrics = []
+        traces  = [otelcol.exporter.otlphttp.tempo.input]
+      }
+    }
+
+    // Add resource attributes as labels
+    otelcol.processor.attributes "add_labels" {
+      action {
+        key    = "cluster"
+        value  = "{{ .Values.config.attributes.cluster }}"
+        action = "upsert"
+      }
+
+      action {
+        key    = "environment"
+        value  = "{{ .Values.config.attributes.environment }}"
+        action = "upsert"
+      }
+
+      output {
+        logs    = [otelcol.exporter.loki.default.input]
+        metrics = []
+        traces  = []
+      }
+    }
+
+    // Export logs to Loki
+    otelcol.exporter.loki "default" {
+      forward_to = [loki.write.local.receiver]
+    }
+
+    // Export traces to Tempo
+    otelcol.exporter.otlphttp "tempo" {
+      client {
+        endpoint = "{{ .Values.config.tempo.url }}"
+      }
+    }
+
+    // Write logs to Loki
+    loki.write "local" {
+      endpoint {
+        url = "{{ .Values.config.loki.url }}"
+      }
+
+      external_labels = {
+        cluster     = "{{ .Values.config.loki.externalLabels.cluster }}",
+        job         = "{{ .Values.config.loki.externalLabels.job }}",
+        environment = "{{ .Values.config.loki.externalLabels.environment }}",
+      }
+    }
+
+    // ============================================
+    // Alloy Self-Monitoring
+    // ============================================
+
+    prometheus.exporter.self "alloy_metrics" {
+    }
+
+    prometheus.scrape "alloy_self" {
+      targets    = prometheus.exporter.self.alloy_metrics.targets
+      forward_to = [prometheus.remote_write.to_prometheus.receiver]
+      job_name   = "alloy"
+    }

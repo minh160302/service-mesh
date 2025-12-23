@@ -1,0 +1,12 @@
+defaults:
+  enabled: true
+  sample_rate: 0.1
+  # always_log_errors: true
+services:
+  - name: dummyjson
+    sample_rate: 0.05
+    routes:
+      - path: "/products/*"
+        methods:
+          - GET
+        sample_rate: 0.5
